@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 
 namespace NewtonLab {
@@ -106,7 +106,7 @@ namespace NewtonLab {
       leftValue = formula.evaluate(left);
       rightValue = formula.evaluate(right);
       middle = left + (right - left) / 2.0;
-      if (oppositeSigns(leftValue, rightValue) && formula.evaluate(middle).second >= 0.0) {
+      if (oppositeSigns(leftValue, rightValue) && formula.evaluate(middle).second > 0.0) {
         searchDescription = "Начальная точка — середина заданного интервала.";
         return true;
       }
@@ -114,7 +114,7 @@ namespace NewtonLab {
       previousPoint = left;
       previousValue = leftValue;
       for (sampleIndex = 1; sampleIndex <= searchCount; sampleIndex++) {
-        currentPoint = domainLeft + (domainRight - domainLeft) * sampleIndex / searchCount;
+        currentPoint = domainLeft + (domainRight - domainLeft) * ((double)sampleIndex / searchCount);
         currentValue = formula.evaluate(currentPoint);
         if (oppositeSigns(previousValue, currentValue)) {
           left = previousPoint;
@@ -230,12 +230,9 @@ namespace NewtonLab {
       double width;
       double point;
       double nextPoint;
-      double samplePoint;
       FunctionValue value;
       string kind;
-      int sampleIndex;
       int iterationIndex;
-      int validationCount;
 
       if (double.IsNaN(left) || double.IsInfinity(left) || double.IsNaN(right)
           || double.IsInfinity(right) || left >= right) {
@@ -255,11 +252,7 @@ namespace NewtonLab {
       domainLeft = left;
       domainRight = right;
       isBoundary = false;
-      validationCount = 800;
-      for (sampleIndex = 0; sampleIndex <= validationCount; sampleIndex++) {
-        samplePoint = left + width * ((double)sampleIndex / validationCount);
-        formula.evaluate(samplePoint);
-      }
+      formula.ValidateInterval(left, right, 800);
       if (!findBracket(ref left, ref right)) {
         if (findBoundaryMinimum()) {
           return;
@@ -292,12 +285,28 @@ namespace NewtonLab {
         if (value.second > 0.0) {
           nextPoint = point - value.first / value.second;
         }
+        // Force bisection when four Newton steps barely narrow the bracket.
+        if (iterationIndex >= 4 && iterationIndex % 4 == 0) {
+          Iteration old = steps[iterationIndex - 4];
+          if (right - left > 0.75 * (old.right - old.left)) nextPoint = double.NaN;
+        }
         if (!double.IsNaN(nextPoint) && !double.IsInfinity(nextPoint)
             && nextPoint > left && nextPoint < right && nextPoint != point) {
           kind = "Ньютон";
         } else {
           nextPoint = left + (right - left) / 2.0;
           kind = "Деление отрезка";
+        }
+        // A stationary point can be a maximum or a horizontal inflection.
+        if (nextPoint == point && value.first == 0 && value.second <= 0) {
+          double before = left + (point - left) / 2;
+          double after = point + (right - point) / 2;
+          if (formula.evaluate(before).first > 0) right = before;
+          else if (formula.evaluate(after).first < 0) left = after;
+          else if (oppositeSigns(formula.evaluate(before), formula.evaluate(after))) { left = before; right = after; }
+          else throw new ArgumentException("Не удалось изолировать минимум. Уточните интервал.");
+          nextPoint = left + (right - left) / 2;
+          if (nextPoint == point && left < point && point < right) continue;
         }
         if (nextPoint == point || nextPoint == left || nextPoint == right) {
           throw new ArgumentException("Точность e недостижима на этом масштабе double. "

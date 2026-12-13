@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Globalization;
 using System.Windows.Forms;
@@ -18,6 +18,8 @@ namespace NewtonLab {
     private ToolStripMenuItem previousItem;
     private ToolStripMenuItem nextItem;
     private ToolStripMenuItem lastItem;
+    private ToolStripMenuItem zoomItem;
+    private double domainLeft, domainRight, visibleRight;
     private Formula formula;
     private NewtonMethod method;
     private int currentStep;
@@ -64,6 +66,9 @@ namespace NewtonLab {
       previousItem = new ToolStripMenuItem("Предыдущий шаг");
       nextItem = new ToolStripMenuItem("Следующий шаг");
       lastItem = new ToolStripMenuItem("К результату");
+      zoomItem = new ToolStripMenuItem("Приблизить шаг");
+      zoomItem.CheckOnClick = true;
+      zoomItem.Click += delegate { refreshGraph(); };
       helpItem = new ToolStripMenuItem("Справка");
       calculateItem.ShortcutKeys = Keys.F5;
       previousItem.ShortcutKeys = Keys.Control | Keys.Left;
@@ -76,7 +81,7 @@ namespace NewtonLab {
       lastItem.Click += lastClick;
       helpItem.Click += helpClick;
       menu.Items.AddRange(new ToolStripItem[] {
-        calculateItem, clearItem, firstItem, previousItem, nextItem, lastItem, helpItem
+        calculateItem, clearItem, firstItem, previousItem, nextItem, lastItem, zoomItem, helpItem
       });
       MainMenuStrip = menu;
 
@@ -86,10 +91,10 @@ namespace NewtonLab {
       layout.ColumnCount = 1;
       layout.RowCount = 5;
       layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 104.0f));
-      layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48.0f));
+      layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
       layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100.0f));
-      layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34.0f));
-      layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38.0f));
+      layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+      layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
       inputLayout = new TableLayoutPanel();
       inputLayout.Dock = DockStyle.Fill;
@@ -118,6 +123,7 @@ namespace NewtonLab {
       inputLayout.Controls.Add(accuracyBox, 5, 1);
 
       resultLabel = makeLabel("");
+      resultLabel.MinimumSize = new Size(0, Font.Height * 2);
       resultLabel.Font = new Font(Font, FontStyle.Bold);
       resultLabel.ForeColor = Color.FromArgb(25, 80, 135);
       chartLayout = new TableLayoutPanel();
@@ -172,11 +178,13 @@ namespace NewtonLab {
       stepsList.Dock = DockStyle.Fill;
       stepsList.IntegralHeight = false;
       stepsList.HorizontalScrollbar = true;
+
       stepsList.AccessibleName = "История приближений";
       stepsList.SelectedIndexChanged += stepSelected;
       chartLayout.Controls.Add(functionChart, 0, 0);
       chartLayout.Controls.Add(stepsList, 1, 0);
       stepLabel = makeLabel("");
+      stepLabel.MinimumSize = new Size(0, Font.Height * 2);
       hintLabel = makeLabel("Формула: +  -  *  /  ^  ( )  sin  cos  tan  exp  ln  log  sqrt  abs  pi  e. Углы в радианах.\nВведите данные и выберите «Рассчитать» (F5). Действия находятся в верхнем меню.");
       hintLabel.Font = new Font("Segoe UI", 9.0f);
       hintLabel.ForeColor = Color.DimGray;
@@ -199,6 +207,8 @@ namespace NewtonLab {
 
       label = new Label();
       label.Text = text;
+      label.AutoSize = true;
+      label.Margin = new Padding(3, 5, 3, 5);
       label.Dock = DockStyle.Fill;
       label.TextAlign = ContentAlignment.MiddleLeft;
       return label;
@@ -243,17 +253,20 @@ namespace NewtonLab {
         method = new NewtonMethod(formula);
         method.calculate(left, right, accuracy);
 
+        domainLeft = left;
+        domainRight = right;
         drawGraph(left, right);
+        zoomItem.Enabled = true;
         for (pointIndex = 0; pointIndex < method.points.Count; pointIndex++) {
-          stepsList.Items.Add(pointIndex + ": x = " + method.points[pointIndex].ToString("G10"));
+          stepsList.Items.Add(pointIndex + ": x = " + method.points[pointIndex].ToString("R"));
         }
-        resultLabel.Text = "Локальный минимум: x = " + method.minimumX.ToString("G17")
-          + ";  f(x) = " + method.minimumY.ToString("G10")
+        resultLabel.Text = "Локальный минимум: x = " + method.minimumX.ToString("R")
+          + ";  f(x) = " + method.minimumY.ToString("R")
           + ";  итераций: " + (method.points.Count - 1) + ".\n"
           + "Точность по отрезку: R = " + method.errorBound.ToString("G6") + " ≤ e = " + method.accuracy.ToString("G6") + ".";
         if (method.isBoundary) {
-          resultLabel.Text = "Минимум на границе: x = " + method.minimumX.ToString("G17")
-            + ";  f(x) = " + method.minimumY.ToString("G10") + ".\n"
+          resultLabel.Text = "Минимум на границе: x = " + method.minimumX.ToString("R")
+            + ";  f(x) = " + method.minimumY.ToString("R") + ".\n"
             + "Проверено одностороннее условие минимума на [a, b].";
         }
         currentStep = method.points.Count - 1;
@@ -271,74 +284,88 @@ namespace NewtonLab {
       }
     }
 
+    // Keep chart coordinates small even when the interval is tiny or far from zero.
+    private void configureAxis(Axis axis, string name, double origin, double span) {
+      axis.CustomLabels.Clear();
+      // WinForms treats an all-zero X series as indexed. Keep X in [1, 2].
+      double start = name == "x" ? 1.0 : 0.0;
+      axis.Minimum = start - 0.125;
+      axis.Maximum = start + 1.125;
+      axis.Interval = 0.25;
+      axis.IntervalOffset = 0.125;
+      axis.IsLabelAutoFit = false;
+      axis.LabelStyle.Font = functionChart.Font;
+      bool relative = Math.Abs(origin) > span * 100;
+      axis.Title = relative ? name + " − (" + origin.ToString("R") + ")" : name;
+      for (int i = 0; i <= 4; i++) {
+        double t = i / 4.0;
+        double number = relative ? span * t : origin + span * t;
+        if (Math.Abs(number) < span * 1e-14) number = 0;
+        axis.CustomLabels.Add(start + t - 0.125, start + t + 0.125, number.ToString("G5"));
+      }
+    }
+
+    private void refreshGraph() {
+      if (method == null) return;
+      double left = domainLeft, right = domainRight;
+      if (zoomItem.Checked) {
+        double center = method.steps[currentStep].x;
+        double radius = Math.Max((right - left) / 200, Math.Abs(center) * 1e-13);
+        left = Math.Max(domainLeft, center - radius);
+        right = Math.Min(domainRight, center + radius);
+        if (left >= right) {
+          zoomItem.Checked = false;
+          left = domainLeft;
+          right = domainRight;
+        }
+      }
+      try {
+        drawGraph(left, right);
+        showStep();
+      } catch (ArgumentException error) {
+        clearResult();
+        MessageBox.Show(this, error.Message, "Проверьте интервал", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+      }
+    }
+
     private void drawGraph(double left, double right) {
-      double point;
-      double minimumValue;
-      double maximumValue;
-      double span;
-      double[] values;
-      ChartArea area;
-      int pointIndex;
-
-      values = new double[graphPointCount + 1];
-      minimumValue = double.PositiveInfinity;
-      maximumValue = double.NegativeInfinity;
-      for (pointIndex = 0; pointIndex <= graphPointCount; pointIndex++) {
-        point = left + (right - left) * ((double)pointIndex / graphPointCount);
-        values[pointIndex] = formula.calculate(point);
-        minimumValue = Math.Min(minimumValue, values[pointIndex]);
-        maximumValue = Math.Max(maximumValue, values[pointIndex]);
+      functionChart.Series[0].Points.Clear();
+      visibleRight = right;
+      var samples = new System.Collections.Generic.SortedDictionary<double, double>();
+      offsetX = left;
+      scaleX = right - left;
+      for (int i = 0; i <= graphPointCount; i++) {
+        double x = i == graphPointCount ? right : left + scaleX * ((double)i / graphPointCount);
+        samples[x] = formula.calculate(x);
       }
-      span = maximumValue - minimumValue;
-      if (double.IsInfinity(span)) {
-        throw new ArgumentException("Разброс значений слишком велик для графика. Уточните интервал.");
+      // Include extrema between sample nodes so the marker lies on the curve.
+      foreach (Iteration step in method.steps)
+        if (step.x >= left && step.x <= right) samples[step.x] = step.value;
+      offsetY = double.PositiveInfinity;
+      double top = double.NegativeInfinity;
+      foreach (double y in samples.Values) {
+        offsetY = Math.Min(offsetY, y);
+        top = Math.Max(top, y);
       }
-
-      offsetX = 0.0;
-      scaleX = 1.0;
-      offsetY = 0.0;
-      scaleY = 1.0;
-      if (Math.Max(Math.Abs(left), Math.Abs(right)) > (right - left) * 10000.0) {
-        offsetX = left;
+      scaleY = top - offsetY;
+      if (double.IsInfinity(scaleY))
+        throw new ArgumentException("Слишком большой диапазон значений. Сузьте интервал.");
+      if (scaleY == 0) {
+        scaleY = Math.Max(1, Math.Abs(top)) * 0.01;
+        offsetY -= scaleY / 2;
       }
-      if (right - left > 1e8 || right - left < 1e-6) {
-        offsetX = left;
-        scaleX = right - left;
-      }
-      if (span > 0.0 && (span < 1e-6 || Math.Max(Math.Abs(minimumValue), Math.Abs(maximumValue)) > 1e8
-          || Math.Max(Math.Abs(minimumValue), Math.Abs(maximumValue)) > span * 100000.0)) {
-        offsetY = minimumValue;
-        scaleY = span;
-      }
-      if (span == 0.0 && Math.Abs(minimumValue) > 1e8) {
-        offsetY = minimumValue;
-        scaleY = Math.Abs(minimumValue);
-      }
-      area = functionChart.ChartAreas[0];
-      area.AxisX.Minimum = (left - offsetX) / scaleX;
-      area.AxisX.Maximum = (right - offsetX) / scaleX;
-      area.AxisY.Minimum = double.NaN;
-      area.AxisY.Maximum = double.NaN;
-      area.AxisX.Title = "x";
-      area.AxisY.Title = "f(x)";
-      if (offsetX != 0.0 || scaleX != 1.0) {
-        area.AxisX.Title = "(x − " + offsetX.ToString("G5") + ") / " + scaleX.ToString("G5");
-      }
-      if (offsetY != 0.0 || scaleY != 1.0) {
-        area.AxisY.Title = "(f − " + offsetY.ToString("G5") + ") / " + scaleY.ToString("G5");
-      }
-      for (pointIndex = 0; pointIndex <= graphPointCount; pointIndex++) {
-        point = left + (right - left) * ((double)pointIndex / graphPointCount);
-        addPoint(0, point, values[pointIndex]);
-      }
+      ChartArea area = functionChart.ChartAreas[0];
+      configureAxis(area.AxisX, "x", offsetX, scaleX);
+      configureAxis(area.AxisY, "f(x)", offsetY, scaleY);
+      foreach (var sample in samples) addPoint(0, sample.Key, sample.Value);
     }
 
     private void addPoint(int seriesIndex, double point, double value) {
       int pointIndex;
 
-      pointIndex = functionChart.Series[seriesIndex].Points.AddXY((point - offsetX) / scaleX, (value - offsetY) / scaleY);
-      functionChart.Series[seriesIndex].Points[pointIndex].ToolTip = "x = " + point.ToString("G17")
-        + "; f(x) = " + value.ToString("G17");
+      pointIndex = functionChart.Series[seriesIndex].Points.AddXY(1.0 + (point - offsetX) / scaleX, (value - offsetY) / scaleY);
+      functionChart.Series[seriesIndex].Points[pointIndex].ToolTip = "x = " + point.ToString("R")
+        + "; f(x) = " + value.ToString("R");
     }
 
     private void showStep() {
@@ -354,7 +381,7 @@ namespace NewtonLab {
       functionChart.Series[3].Points.Clear();
       for (pointIndex = 0; pointIndex <= currentStep; pointIndex++) {
         point = method.points[pointIndex];
-        addPoint(1, point, method.steps[pointIndex].value);
+        if (point >= offsetX && point <= visibleRight) addPoint(1, point, method.steps[pointIndex].value);
       }
       point = method.points[currentStep];
       step = method.steps[currentStep];
@@ -363,7 +390,7 @@ namespace NewtonLab {
         addPoint(3, method.minimumX, method.minimumY);
       }
       stepLabel.Text = "Шаг " + currentStep + " из " + (method.points.Count - 1)
-        + ": x = " + point.ToString("G17") + ";  f(x) = " + step.value.ToString("G10")
+        + ": x = " + point.ToString("R") + ";  f(x) = " + step.value.ToString("R")
         + ".  " + step.kind + ".\n"
         + "Оценка по отрезку: R = " + step.errorBound.ToString("G6") + ";  e = " + method.accuracy.ToString("G6") + ".";
       updatingSteps = true;
@@ -378,14 +405,21 @@ namespace NewtonLab {
     private void clearResult() {
       int seriesIndex;
 
+      zoomItem.Checked = false;
+      zoomItem.Enabled = false;
       method = null;
       formula = null;
       currentStep = 0;
       for (seriesIndex = 0; seriesIndex < functionChart.Series.Count; seriesIndex++) {
         functionChart.Series[seriesIndex].Points.Clear();
       }
-      functionChart.ChartAreas[0].AxisX.Minimum = double.NaN;
-      functionChart.ChartAreas[0].AxisX.Maximum = double.NaN;
+      foreach (Axis axis in functionChart.ChartAreas[0].Axes) {
+        axis.CustomLabels.Clear();
+        axis.Minimum = double.NaN;
+        axis.Maximum = double.NaN;
+        axis.Interval = 0;
+        axis.IntervalOffset = 0;
+      }
       functionChart.ChartAreas[0].AxisX.Title = "x";
       functionChart.ChartAreas[0].AxisY.Title = "f(x)";
       stepsList.Items.Clear();
@@ -410,25 +444,30 @@ namespace NewtonLab {
       formulaBox.Focus();
     }
 
+    private void navigate() {
+      if (zoomItem.Checked) refreshGraph();
+      else showStep();
+    }
+
     private void firstClick(object sender, EventArgs eventArgs) {
       if (method == null) {
         return;
       }
       currentStep = 0;
-      showStep();
+      navigate();
     }
 
     private void previousClick(object sender, EventArgs eventArgs) {
       if (method != null && currentStep > 0) {
         currentStep--;
-        showStep();
+        navigate();
       }
     }
 
     private void nextClick(object sender, EventArgs eventArgs) {
       if (method != null && currentStep < method.points.Count - 1) {
         currentStep++;
-        showStep();
+        navigate();
       }
     }
 
@@ -437,13 +476,13 @@ namespace NewtonLab {
         return;
       }
       currentStep = method.points.Count - 1;
-      showStep();
+      navigate();
     }
 
     private void stepSelected(object sender, EventArgs eventArgs) {
       if (!updatingSteps && method != null && stepsList.SelectedIndex >= 0) {
         currentStep = stepsList.SelectedIndex;
-        showStep();
+        navigate();
       }
     }
 
@@ -460,6 +499,7 @@ namespace NewtonLab {
         + "Умножение записывается явно: 2*x. Степень: x^2. "
         + "ln — натуральный логарифм, log — десятичный. Углы в радианах.\n"
         + "Числа принимаются с точкой или запятой, например 0.01 и 0,01.\n\n"
+        + "«Приблизить шаг» показывает окрестность текущей точки. Повторное нажатие возвращает весь интервал.\n"
         + "После расчёта выберите «К началу» и «Следующий шаг» либо строку в истории справа.",
         "Справка", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }

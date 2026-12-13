@@ -1,23 +1,44 @@
-using System;
+﻿using System;
 
 namespace NewtonLab {
   public class FunctionValue {
+    // Retain an even power for sqrt(u^(2n)) = abs(u^n) including u = 0.
+    private FunctionValue rootBasis;
+    private double rootExponent;
+    private FunctionValue factorA, factorB;
+
+    // Factors can change sign together without changing the product's sign.
+    internal string FactorSigns() {
+      if (rootBasis != null) return rootBasis.FactorSigns();
+      if (factorA != null) return factorA.FactorSigns() + factorB.FactorSigns();
+      return value < 0 ? "-" : value > 0 ? "+" : "0";
+    }
+    private double residual;
     public double value;
     public double first;
     public double second;
 
     public FunctionValue(double functionValue, double firstDerivative, double secondDerivative) {
+      if (double.IsNaN(functionValue) || double.IsInfinity(functionValue))
+        throw new ArgumentException("Недопустимое значение или переполнение внутри формулы.");
       value = functionValue;
       first = firstDerivative;
       second = secondDerivative;
     }
 
     public static FunctionValue add(FunctionValue left, FunctionValue right) {
-      return new FunctionValue(left.value + right.value, left.first + right.first, left.second + right.second);
+      // TwoSum: keep lost low bits through nested additions and subtractions.
+      double sum = left.value + right.value;
+      double part = sum - left.value;
+      double error = (left.value - (sum - part)) + (right.value - part);
+      error += left.residual + right.residual;
+      var result = new FunctionValue(sum + error, left.first + right.first, left.second + right.second);
+      result.residual = (sum - result.value) + error;
+      return result;
     }
 
     public static FunctionValue negate(FunctionValue argument) {
-      return new FunctionValue(-argument.value, -argument.first, -argument.second);
+      return new FunctionValue(-argument.value, -argument.first, -argument.second) { residual = -argument.residual };
     }
 
     public static FunctionValue multiply(FunctionValue left, FunctionValue right) {
@@ -28,7 +49,7 @@ namespace NewtonLab {
       value = left.value * right.value;
       first = left.first * right.value + left.value * right.first;
       second = left.second * right.value + 2.0 * left.first * right.first + left.value * right.second;
-      return new FunctionValue(value, first, second);
+      return new FunctionValue(value, first, second) { factorA = left, factorB = right };
     }
 
     public static FunctionValue divide(FunctionValue left, FunctionValue right) {
@@ -67,7 +88,12 @@ namespace NewtonLab {
         }
         first = exponent.value * Math.Pow(basis.value, exponent.value - 1.0);
         second = exponent.value * (exponent.value - 1.0) * Math.Pow(basis.value, exponent.value - 2.0);
-        return compose(basis, value, first, second);
+        FunctionValue result = compose(basis, value, first, second);
+        if (!double.IsInfinity(value) && exponent.value >= 2 && exponent.value % 2 == 0) {
+          result.rootBasis = basis;
+          result.rootExponent = exponent.value / 2;
+        }
+        return result;
       }
       if (basis.value <= 0.0) {
         throw new ArgumentException("Для переменной степени основание должно быть положительным.");
@@ -118,6 +144,9 @@ namespace NewtonLab {
           second = -first / argument.value;
           break;
         case "sqrt":
+          if (argument.rootBasis != null) {
+            return apply("abs", power(argument.rootBasis, new FunctionValue(argument.rootExponent, 0, 0)));
+          }
           value = Math.Sqrt(argument.value);
           first = 1.0 / (2.0 * value);
           second = -1.0 / (4.0 * value * value * value);

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Globalization;
 
 namespace NewtonLab {
@@ -7,6 +7,25 @@ namespace NewtonLab {
     private int position;
     private int depth;
     private double argument;
+    private string[] previousBranches;
+
+    // Compare the same operation at consecutive sample points, keyed by its position.
+    internal void ValidateInterval(double left, double right, int count) {
+      previousBranches = new string[text.Length + 1];
+      try {
+        for (int i = 0; i <= count; i++)
+          evaluate(i == count ? right : left + (right - left) * ((double)i / count));
+      } finally {
+        previousBranches = null;
+      }
+    }
+
+    private void checkBranch(int index, string branch, string reason) {
+      if (previousBranches == null) return;
+      if (previousBranches[index] != null && previousBranches[index] != branch)
+        throw new ArgumentException(reason + " Выберите интервал без разрыва.");
+      previousBranches[index] = branch;
+    }
 
     public Formula(string formulaText) {
       if (string.IsNullOrWhiteSpace(formulaText)) {
@@ -67,18 +86,16 @@ namespace NewtonLab {
     }
 
     private FunctionValue readSum() {
-      FunctionValue result;
-
-      result = readProduct();
+      FunctionValue result = readProduct();
       while (true) {
-        if (take('+')) {
-          result = FunctionValue.add(result, readProduct());
-        } else if (take('-')) {
-          result = FunctionValue.add(result, FunctionValue.negate(readProduct()));
-        } else {
-          return result;
-        }
+        FunctionValue term;
+        if (take('+')) term = readProduct();
+        else if (take('-')) term = FunctionValue.negate(readProduct());
+        else break;
+
+        result = FunctionValue.add(result, term);
       }
+      return result;
     }
 
     private FunctionValue readProduct() {
@@ -90,7 +107,9 @@ namespace NewtonLab {
         if (take('*')) {
           result = FunctionValue.multiply(result, readUnary());
         } else if (take('/')) {
+          int slash = position - 1;
           divisor = readUnary();
+          if (previousBranches != null) checkBranch(slash, divisor.FactorSigns(), "Знаменатель обращается в ноль.");
           if (divisor.value == 0.0) {
             throw new ArgumentException("Деление на ноль при x = " + argument.ToString("G8") + ".");
           }
@@ -125,7 +144,10 @@ namespace NewtonLab {
 
       result = readValue();
       if (take('^')) {
+        int caret = position - 1;
         exponent = readUnary();
+        if (previousBranches != null && exponent.value < 0 && exponent.first == 0 && exponent.second == 0)
+          checkBranch(caret, result.FactorSigns(), "Ноль в отрицательной степени.");
         result = FunctionValue.power(result, exponent);
       }
       return result;
@@ -172,6 +194,8 @@ namespace NewtonLab {
         if (!take(')')) {
           throw new ArgumentException("Не хватает закрывающей скобки функции.");
         }
+        if (previousBranches != null && name == "tan")
+          checkBranch(start, Math.Floor(value.value / Math.PI + 0.5).ToString("R", CultureInfo.InvariantCulture), "Внутри интервала есть полюс тангенса.");
         return FunctionValue.apply(name, value);
       }
 
